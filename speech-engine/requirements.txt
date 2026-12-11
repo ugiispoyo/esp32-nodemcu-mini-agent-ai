@@ -1,0 +1,10 @@
+fastapi
+uvicorn
+python-dotenv
+python-multipart
+numpy
+torch
+torchaudio
+onnxruntime
+silero-vad
+mlx-whisper
