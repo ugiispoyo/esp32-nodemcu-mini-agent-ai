@@ -89,7 +89,7 @@ export default async function audioUDPRoutes(app) {
       // SPEECH TO TEXT
       // ====================================
 
-      const speechJob = enqueueSpeech(recording.id);
+      const speechJob = enqueueSpeech(recording.id, recording.deviceId);
 
       // Do not await Whisper processing.
       // ESP8266 receives the response immediately

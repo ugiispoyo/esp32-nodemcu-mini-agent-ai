@@ -1,7 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
-import { processAgent } from "./agent.service.js";
-
+import { processAgent, updateAgentState } from "./agent.service.js";
 // ==========================================
 // 1. CONFIGURATION
 // ==========================================
@@ -286,10 +285,15 @@ export async function processSpeech(recordingId) {
 // 8. PROCESSING QUEUE
 // ==========================================
 
-export function enqueueSpeech(recordingId) {
+export function enqueueSpeech(recordingId, deviceId) {
   const config = getConfig();
 
   if (!config.enabled) {
+    updateAgentState(deviceId, {
+      recordingId,
+      status: "disabled",
+    });
+
     return {
       queued: false,
       reason: "speech_disabled",
@@ -297,7 +301,11 @@ export function enqueueSpeech(recordingId) {
   }
 
   if (pendingJobs >= config.maxPendingJobs) {
-    console.warn("[SPEECH] Queue is full");
+    updateAgentState(deviceId, {
+      recordingId,
+      status: "error",
+      reason: "queue_full",
+    });
 
     return {
       queued: false,
@@ -307,9 +315,13 @@ export function enqueueSpeech(recordingId) {
 
   pendingJobs++;
 
-  console.log("[SPEECH] Job queued:", recordingId);
-
-  console.log("[SPEECH] Pending jobs:", pendingJobs);
+  updateAgentState(deviceId, {
+    recordingId,
+    status: "pending",
+    question: null,
+    answer: null,
+    audio: null,
+  });
 
   processingQueue = processingQueue
 
@@ -317,40 +329,24 @@ export function enqueueSpeech(recordingId) {
       activeRecordingId = recordingId;
 
       // ====================================
-      // STEP 1: SPEECH TO TEXT
+      // SPEECH TO TEXT
       // ====================================
+
+      updateAgentState(deviceId, {
+        recordingId,
+
+        status: "transcribing",
+      });
 
       const transcription = await processSpeech(recordingId);
 
-      if (!transcription.accepted) {
-        console.log("[AGENT] Ignored non-speech audio");
-
-        return;
-      }
-
       // ====================================
-      // STEP 2: GET DEVICE ID
-      // ====================================
-
-      const directory = getRecordingDirectory(recordingId);
-
-      const metadata = JSON.parse(
-        await fs.readFile(
-          path.join(directory, "metadata.json"),
-
-          "utf8",
-        ),
-      );
-
-      // ====================================
-      // STEP 3: GENERATE GPT RESPONSE
+      // AI RESPONSE + TEXT TO SPEECH
       // ====================================
 
       await processAgent({
         recordingId,
-
-        deviceId: metadata.deviceId || "mini-ai-001",
-
+        deviceId,
         transcription,
       });
     })
@@ -359,6 +355,14 @@ export function enqueueSpeech(recordingId) {
       failedJobs++;
 
       console.error("[SPEECH] Processing failed:", error.message);
+
+      updateAgentState(deviceId, {
+        recordingId,
+
+        status: "error",
+
+        message: error.message,
+      });
 
       try {
         await updateStatus(recordingId, "failed", {

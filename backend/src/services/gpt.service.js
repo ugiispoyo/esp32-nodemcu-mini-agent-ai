@@ -4,39 +4,19 @@ import { getAgentPrompt } from "../prompts/agent.prompt.js";
 
 import { getConversation, addConversationTurn } from "./memory.service.js";
 
-// ==========================================
-// OPENAI CLIENT
-// ==========================================
-
-let client = null;
-
-function getOpenAIClient() {
-  if (!process.env.OPENAI_API_KEY) {
-    throw new Error("OPENAI_API_KEY is missing");
-  }
-
-  if (!client) {
-    client = new OpenAI({
-      apiKey: process.env.OPENAI_API_KEY,
-
-      timeout: Number(process.env.OPENAI_TIMEOUT_MS || 15000),
-
-      maxRetries: 0,
-    });
-  }
-
-  return client;
-}
+import { generateOllamaResponse } from "./ollama.service.js";
 
 // ==========================================
-// CONFIGURATION
+// 1. CONFIGURATION
 // ==========================================
 
 function getConfig() {
   return {
     enabled: process.env.AI_ENABLED !== "false",
 
-    model: process.env.OPENAI_MODEL || "gpt-4o-mini",
+    provider: (process.env.AI_PROVIDER || "ollama").toLowerCase(),
+
+    openAIModel: process.env.OPENAI_MODEL || "gpt-4o-mini",
 
     maxOutputTokens: Number(process.env.OPENAI_MAX_OUTPUT_TOKENS || 200),
 
@@ -45,34 +25,115 @@ function getConfig() {
 }
 
 // ==========================================
-// CLEAN RESPONSE
+// 2. OPENAI CLIENT
+// ==========================================
+
+let openAIClient = null;
+
+function getOpenAIClient() {
+  if (!process.env.OPENAI_API_KEY) {
+    throw new Error("OPENAI_API_KEY is missing");
+  }
+
+  if (!openAIClient) {
+    openAIClient = new OpenAI({
+      apiKey: process.env.OPENAI_API_KEY,
+
+      timeout: Number(process.env.OPENAI_TIMEOUT_MS || 15000),
+
+      maxRetries: 0,
+    });
+  }
+
+  return openAIClient;
+}
+
+// ==========================================
+// 3. CLEAN AI RESPONSE
 // ==========================================
 
 function cleanResponse(text) {
   const config = getConfig();
 
-  let result = String(text || "").trim();
+  let answer = String(text || "");
 
-  result = result
+  answer = answer
+
+    // Remove unwanted reasoning tags.
+    .replace(/<think>[\s\S]*?<\/think>/gi, "")
+
+    // Remove markdown.
     .replace(/\*\*/g, "")
     .replace(/`/g, "")
+
+    // Normalize whitespace.
     .replace(/\s+/g, " ")
+
     .trim();
 
-  if (result.length > config.maxResponseLength) {
-    const shortened = result.slice(0, config.maxResponseLength - 3);
+  // Limit response length for OLED.
+  if (answer.length > config.maxResponseLength) {
+    const shortened = answer.slice(0, config.maxResponseLength - 3);
 
     const lastSpace = shortened.lastIndexOf(" ");
 
-    result =
+    answer =
       (lastSpace > 0 ? shortened.slice(0, lastSpace) : shortened) + "...";
   }
 
-  return result;
+  return answer;
 }
 
 // ==========================================
-// GPT RESPONSE
+// 4. OPENAI PROVIDER
+// ==========================================
+
+async function generateOpenAIResponse({ systemPrompt, messages }) {
+  const config = getConfig();
+
+  const client = getOpenAIClient();
+
+  const response = await client.responses.create({
+    model: config.openAIModel,
+
+    instructions: systemPrompt,
+
+    input: messages,
+
+    max_output_tokens: config.maxOutputTokens,
+
+    store: false,
+  });
+
+  if (response.status !== "completed") {
+    throw new Error(`OpenAI response status: ${response.status}`);
+  }
+
+  return {
+    success: true,
+
+    provider: "openai",
+
+    model: config.openAIModel,
+
+    responseId: response.id,
+
+    answer: response.output_text,
+
+    usage: {
+      inputTokens: response.usage?.input_tokens || 0,
+
+      outputTokens: response.usage?.output_tokens || 0,
+
+      totalTokens: response.usage?.total_tokens || 0,
+    },
+
+    metrics: null,
+  };
+}
+
+// ==========================================
+// 5. MULTI PROVIDER AI RESPONSE
 // ==========================================
 
 export async function generateAIResponse({ deviceId, question }) {
@@ -80,6 +141,10 @@ export async function generateAIResponse({ deviceId, question }) {
 
   if (!config.enabled) {
     throw new Error("AI is disabled");
+  }
+
+  if (!deviceId) {
+    throw new Error("Device ID is required");
   }
 
   const text = String(question || "").trim();
@@ -92,9 +157,11 @@ export async function generateAIResponse({ deviceId, question }) {
     throw new Error("Question too long");
   }
 
-  const started = Date.now();
+  const startedAt = Date.now();
 
-  const openai = getOpenAIClient();
+  // ========================================
+  // GET CONVERSATION HISTORY
+  // ========================================
 
   const history = getConversation(deviceId);
 
@@ -107,43 +174,61 @@ export async function generateAIResponse({ deviceId, question }) {
     },
   ];
 
+  const systemPrompt = getAgentPrompt();
+
   console.log();
-  console.log("[GPT] Generating response");
 
-  console.log("[GPT] Device:", deviceId);
+  console.log("====================================");
 
-  console.log("[GPT] Model:", config.model);
+  console.log("[AI] Generating response");
 
-  console.log("[GPT] Memory messages:", history.length);
+  console.log("[AI] Provider:", config.provider);
+
+  console.log("[AI] Device:", deviceId);
+
+  console.log("[AI] Memory messages:", history.length);
+
+  console.log("[AI] Question:", text);
 
   // ========================================
-  // REQUEST OPENAI
+  // SELECT PROVIDER
   // ========================================
 
-  const response = await openai.responses.create({
-    model: config.model,
+  let result;
 
-    instructions: getAgentPrompt(),
+  switch (config.provider) {
+    case "ollama":
+      result = await generateOllamaResponse({
+        systemPrompt,
+        messages,
+      });
 
-    input: messages,
+      break;
 
-    max_output_tokens: config.maxOutputTokens,
+    case "openai":
+      result = await generateOpenAIResponse({
+        systemPrompt,
+        messages,
+      });
 
-    store: false,
-  });
+      break;
 
-  if (response.status !== "completed") {
-    throw new Error(`GPT response status: ${response.status}`);
+    default:
+      throw new Error(`Unsupported AI provider: ${config.provider}`);
   }
 
-  const answer = cleanResponse(response.output_text);
+  // ========================================
+  // VALIDATE AI RESPONSE
+  // ========================================
+
+  const answer = cleanResponse(result.answer);
 
   if (!answer) {
-    throw new Error("GPT returned an empty response");
+    throw new Error("AI returned an empty response");
   }
 
   // ========================================
-  // SAVE MEMORY
+  // SAVE CONVERSATION MEMORY
   // ========================================
 
   addConversationTurn({
@@ -153,40 +238,52 @@ export async function generateAIResponse({ deviceId, question }) {
   });
 
   // ========================================
-  // RETURN RESULT
+  // STANDARD RESPONSE FORMAT
   // ========================================
 
-  const result = {
+  const output = {
     success: true,
 
     deviceId,
+
+    provider: result.provider,
 
     question: text,
 
     answer,
 
-    model: config.model,
+    model: result.model,
 
-    responseId: response.id,
+    responseId: result.responseId,
 
-    processingTimeMs: Date.now() - started,
+    processingTimeMs: Date.now() - startedAt,
 
-    usage: {
-      inputTokens: response.usage?.input_tokens || 0,
+    usage: result.usage,
 
-      outputTokens: response.usage?.output_tokens || 0,
-
-      totalTokens: response.usage?.total_tokens || 0,
-    },
+    metrics: result.metrics,
 
     createdAt: new Date().toISOString(),
   };
 
-  console.log("[GPT] Response:", answer);
+  // ========================================
+  // LOG RESULT
+  // ========================================
 
-  console.log("[GPT] Processing time:", result.processingTimeMs, "ms");
+  console.log();
 
-  console.log("[GPT] Total tokens:", result.usage.totalTokens);
+  console.log("[AI] Provider:", output.provider);
 
-  return result;
+  console.log("[AI] Model:", output.model);
+
+  console.log("[AI] Answer:", output.answer);
+
+  console.log("[AI] Processing time:", output.processingTimeMs, "ms");
+
+  console.log("[AI] Total tokens:", output.usage.totalTokens);
+
+  console.log("====================================");
+
+  console.log();
+
+  return output;
 }

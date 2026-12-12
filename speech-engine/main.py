@@ -8,6 +8,17 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
+from typing import Literal
+
+from pydantic import BaseModel, Field
+
+from fastapi.responses import Response
+
+from services.tts import (
+    generate_speech,
+    get_tts_status,
+)
+
 from fastapi import (
     FastAPI,
     File,
@@ -24,7 +35,14 @@ from services.vad import (
 from services.whisper import (
     transcribe_audio,
 )
+class TTSRequest(BaseModel):
 
+    text: str = Field(
+        min_length=1,
+        max_length=500
+    )
+
+    format: Literal["wav", "pcm"] = "wav"
 
 # ==========================================
 # CONFIGURATION
@@ -231,3 +249,85 @@ def process_speech(
             os.remove(temp_path)
 
         file.file.close()
+
+
+@app.get("/api/tts/health")
+def tts_health():
+
+    return {
+        "success": True,
+        **get_tts_status(),
+    }
+
+@app.post("/api/tts/generate")
+def generate_tts(request: TTSRequest):
+
+    try:
+
+        result = generate_speech(
+            request.text
+        )
+
+        headers = {
+            "X-Sample-Rate":
+                str(result["sampleRate"]),
+
+            "X-Channels":
+                str(result["channels"]),
+
+            "X-Bits-Per-Sample":
+                str(result["bitsPerSample"]),
+
+            "X-Audio-Duration-Ms":
+                str(result["audioDurationMs"]),
+
+            "X-Processing-Time-Ms":
+                str(result["processingTimeMs"]),
+        }
+
+        # ==================================
+        # RAW PCM FOR ESP8266
+        # ==================================
+
+        if request.format == "pcm":
+
+            return Response(
+                content=result["pcm"],
+
+                media_type="application/octet-stream",
+
+                headers=headers,
+            )
+
+        # ==================================
+        # WAV FOR TESTING
+        # ==================================
+
+        return Response(
+            content=result["wav"],
+
+            media_type="audio/wav",
+
+            headers=headers,
+        )
+
+    except ValueError as error:
+
+        raise HTTPException(
+            status_code=400,
+
+            detail=str(error),
+        )
+
+    except Exception as error:
+
+        print(
+            "[TTS ERROR]",
+            str(error)
+        )
+
+        raise HTTPException(
+            status_code=500,
+
+            detail="Text to speech failed",
+        )
