@@ -1,5 +1,6 @@
 import fs from "node:fs/promises";
 import path from "node:path";
+import { processAgent } from "./agent.service.js";
 
 // ==========================================
 // 1. CONFIGURATION
@@ -315,7 +316,43 @@ export function enqueueSpeech(recordingId) {
     .then(async () => {
       activeRecordingId = recordingId;
 
-      await processSpeech(recordingId);
+      // ====================================
+      // STEP 1: SPEECH TO TEXT
+      // ====================================
+
+      const transcription = await processSpeech(recordingId);
+
+      if (!transcription.accepted) {
+        console.log("[AGENT] Ignored non-speech audio");
+
+        return;
+      }
+
+      // ====================================
+      // STEP 2: GET DEVICE ID
+      // ====================================
+
+      const directory = getRecordingDirectory(recordingId);
+
+      const metadata = JSON.parse(
+        await fs.readFile(
+          path.join(directory, "metadata.json"),
+
+          "utf8",
+        ),
+      );
+
+      // ====================================
+      // STEP 3: GENERATE GPT RESPONSE
+      // ====================================
+
+      await processAgent({
+        recordingId,
+
+        deviceId: metadata.deviceId || "mini-ai-001",
+
+        transcription,
+      });
     })
 
     .catch(async (error) => {

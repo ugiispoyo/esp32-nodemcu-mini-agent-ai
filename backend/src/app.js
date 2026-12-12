@@ -4,6 +4,7 @@ import dotenv from "dotenv";
 import healthRoutes from "./routes/health.js";
 import audioRoutes from "./routes/audio.js";
 import audioUDPRoutes from "./routes/audio-udp.js";
+import agentRoutes from "./routes/agent.js";
 
 import { startUDPReceiver } from "./services/udp.service.js";
 
@@ -34,6 +35,10 @@ app.register(healthRoutes, {
 
 app.register(audioRoutes, {
   prefix: "/api/audio",
+});
+
+app.register(agentRoutes, {
+  prefix: "/api/agent",
 });
 
 app.setErrorHandler((error, request, reply) => {

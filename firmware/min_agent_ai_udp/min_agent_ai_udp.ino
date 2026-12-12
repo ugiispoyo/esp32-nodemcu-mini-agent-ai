@@ -25,12 +25,12 @@
 // ==========================================
 
 #define API_BASE_URL \
-  "http://192.168.1.26:5005/api/audio/udp"
+  "http://192.168.1.10:5005/api/audio/udp"
 
 #define DEVICE_ID "mini-ai-001"
 #define DEVICE_TOKEN "testdtdsd"
 
-IPAddress serverIP(192, 168, 1, 26);
+IPAddress serverIP(192, 168, 1, 10);
 
 #define UDP_PORT 5006
 #define LOCAL_UDP_PORT 5007
